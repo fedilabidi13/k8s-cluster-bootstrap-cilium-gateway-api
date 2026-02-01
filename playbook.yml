@@ -1,0 +1,440 @@
+---
+# ---------------------------------------------------------------------------
+# site.yml — Bootstrap a 3-node Kubernetes cluster with Cilium Gateway API
+#
+# Prereqs on every node (already satisfied by our Vagrant env):
+#   - kubeadm, kubelet, kubectl, containerd (running)
+#   - helm, cilium-cli
+#
+# What this playbook does (in order):
+#   1. kubeadm init on the control plane   (kube-proxy skipped — Cilium replaces it)
+#   2. Install Gateway API CRDs            (before Cilium so the operator detects them)
+#   3. Install Cilium via helm             (kubeProxyReplacement + gatewayAPI enabled)
+#   4. Wait for Cilium to be ready
+#   5. Join the two worker nodes
+#   6. Apply Gateway API manifests         (GatewayClass, Gateway, HTTPRoute, dummy app)
+#   7. Patch Gateway service to NodePort   (static port 30080)
+#
+# Why we skip kube-proxy:
+#   Cilium in kubeProxyReplacement mode handles all service traffic via eBPF.
+#   Running kube-proxy alongside it would create duplicate iptables rules and
+#   cause unpredictable routing. Skipping it is the standard approach whenever
+#   Cilium replaces kube-proxy.
+#
+# The bootstrap API server connectivity problem:
+#   When kube-proxy is disabled, the "kubernetes" service ClusterIP (10.96.0.1:443)
+#   has no routing until Cilium is fully initialized. Normally kube-proxy
+#   handles this via iptables DNAT, but we've disabled it. Cilium's init
+#   containers need to talk to the API server during pod initialization, creating
+#   a chicken-and-egg problem.
+#
+#   Solution: Set k8sServiceHost and k8sServicePort to tell Cilium (including
+#   init containers) to bypass the ClusterIP entirely and connect directly to
+#   the real API server address (192.168.56.10:6443). This is cleaner than
+#   temporary iptables DNAT rules because:
+#   - Works even when Cilium's eBPF programs are partially loaded
+#   - No need to add/remove temporary rules
+#   - Standard Cilium configuration for kube-proxy-free clusters
+#
+# Why Gateway API CRDs are installed before Cilium:
+#   The Cilium operator checks for Gateway API CRDs at startup. If they're not
+#   present, it disables the Gateway controller and won't reconcile Gateway
+#   resources even if the CRDs are installed later. Installing them first ensures
+#   the operator detects them and enables the Gateway controller.
+#
+# Why controlPlaneEndpoint is set explicitly:
+#   This is the address that gets stored in the kubeadm-config ConfigMap and
+#   is used by joining nodes to discover the cluster.  Without it, kubeadm
+#   defaults to using the IP from the node's default route (the NAT adapter
+#   10.0.2.15 in Vagrant), causing workers to fail when they try to join.
+#
+# Why localAPIEndpoint is set explicitly:
+#   kubeadm picks the default-route interface IP when no advertiseAddress is
+#   given.  On Vagrant that is the NAT adapter (10.0.2.15), not the hostonly
+#   NIC (192.168.56.10).  The bootstrap DNAT, the Cilium kubeAPIServer.host
+#   override, and the worker join address all reference 192.168.56.10, so
+#   kubeadm must bind there too.
+#
+# Why certSANs is set explicitly:
+#   kubeadm is supposed to add localAPIEndpoint.advertiseAddress to the API
+#   server cert's SANs automatically.  In practice, if stale certs survive a
+#   reset (e.g. kubeadm reset doesn't fully wipe /etc/kubernetes/pki), init
+#   reuses them and the new advertiseAddress never makes it into the cert.
+#   Workers then fail TLS handshake because the cert doesn't cover
+#   192.168.56.10.  Listing the address in apiServer.certSANs is the
+#   belt-and-suspenders fix; combined with the explicit PKI wipe in the reset
+#   step it guarantees the cert is correct regardless.
+#
+# Why the NodePort is patched after Gateway creation (not configured upfront):
+#   Cilium 1.18.x doesn't support setting static NodePorts via
+#   CiliumGatewayClassConfig (the spec.service.ports field doesn't exist in
+#   v2alpha1). Instead, we let Cilium auto-create the Gateway service as
+#   LoadBalancer (default), then patch it to NodePort with our desired port.
+#   This is a standard workaround and works reliably. HAProxy points at
+#   <worker-ip>:30080 and traffic flows through Cilium's Envoy proxy.
+# ---------------------------------------------------------------------------
+
+- hosts: control
+  name: 1 — Initialize control plane
+  become: true
+  gather_facts: false
+  tasks:
+
+    - name: Reset any previous cluster state
+      shell: kubeadm reset -f --force 2>/dev/null || true
+      changed_when: false
+
+    # kubeadm reset is supposed to remove /etc/kubernetes/pki but does not
+    # always do so reliably (e.g. it skips files it doesn't recognise).  If
+    # stale certs survive, kubeadm init reuses them and the new
+    # advertiseAddress / certSANs never make it into the cert.  Wipe the
+    # directory explicitly to guarantee a clean slate.
+    - name: Remove stale PKI directory
+      file:
+        path: /etc/kubernetes/pki
+        state: absent
+
+    - name: Write kubeadm ClusterConfiguration
+      # Key settings:
+      #   controlPlaneEndpoint                — the stable address workers use to
+      #       join the cluster.  Gets stored in kubeadm-config ConfigMap.  Must
+      #       match the hostonly NIC IP so workers can reach it.
+      #   localAPIEndpoint.advertiseAddress   — pin to the hostonly NIC so that
+      #       the address kubeadm binds on matches the bootstrap DNAT target,
+      #       the Cilium kubeAPIServer.host value, and the worker join address.
+      #   apiServer.certSANs                  — guarantees 192.168.56.10 appears
+      #       in the API server TLS cert.  See header comment for why this is
+      #       needed in addition to advertiseAddress.
+      #   proxy.disabled                      — skip kube-proxy (see header)
+      #   networking.podSubnet                — must match what we pass to Cilium
+      copy:
+        dest: /tmp/kubeadm-config.yaml
+        content: |
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: ClusterConfiguration
+          controlPlaneEndpoint: "192.168.56.10:6443"
+          localAPIEndpoint:
+            advertiseAddress: "192.168.56.10"
+            bindPort: 6443
+          apiServer:
+            certSANs:
+              - "192.168.56.10"
+          networking:
+            podSubnet: "10.244.0.0/16"
+          proxy:
+            disabled: true
+    - name: Pin kubelet to hostonly NIC IP
+      copy:
+        dest: /etc/default/kubelet
+        content: "KUBELET_EXTRA_ARGS=--node-ip={{ node_ip }}\n"
+    - name: Run kubeadm init
+      command: kubeadm init --config /tmp/kubeadm-config.yaml
+      register: kubeadm_init
+      changed_when: "'Your Kubernetes control-plane has initialized successfully' in kubeadm_init.stdout"
+
+    - name: Set up kubectl for root
+      shell: |
+        mkdir -p /root/.kube
+        cp /etc/kubernetes/admin.conf /root/.kube/config
+        chown root:root /root/.kube/config
+
+    - name: Retrieve join token and CA hash for workers
+      # We parse these out and store them in a file that the worker play reads.
+      # Using the kubeadm token create command ensures a fresh, valid token.
+      shell: |
+        TOKEN=$(kubeadm token create)
+        CA_HASH=$(openssl x509 -in /etc/kubernetes/pki/ca.crt -noout -pubkey \
+          | openssl pkey -pubin -outform der \
+          | openssl dgst -sha256 -hex | awk '{print $2}')
+        echo "${TOKEN}" > /tmp/join-token
+        echo "${CA_HASH}" > /tmp/join-ca-hash
+      changed_when: true
+
+
+- hosts: control
+  name: 2 — Install Gateway API CRDs and Cilium
+  become: true
+  gather_facts: false
+  tasks:
+
+    - name: Install Gateway API CRDs
+      # CRITICAL: Must be installed BEFORE Cilium so the operator detects them
+      # at startup and enables the Gateway controller
+      shell: |
+        kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
+      changed_when: true
+
+    - name: Add Cilium Helm repo
+      shell: helm repo add cilium https://helm.cilium.io/
+      changed_when: true
+
+    - name: Update Helm repos
+      shell: helm repo update cilium
+      changed_when: true
+
+    - name: Install Cilium via Helm
+      # Values that matter here:
+      #   kubeProxyReplacement: true   — Cilium owns all service traffic
+      #   gatewayAPI.enabled: true     — enables the Gateway API controller
+      #   ipam.mode: kubernetes        — use the standard k8s IPAM (pod IPs from podSubnet)
+      #   operator.replicas: 1         — single-node operator is fine for a 3-node lab
+      #   k8sServiceHost/Port          — CRITICAL: tells init containers to bypass
+      #       the kubernetes ClusterIP (10.96.0.1) and connect directly to the
+      #       real API server. Without this, init containers time out because
+      #       Cilium's eBPF programs intercept traffic before iptables DNAT rules
+      #       can redirect it, and Cilium isn't fully initialized yet.
+      #   kubeAPIServer.host/port      — tells the cilium-agent main container
+      #       and the operator to use the direct API server address.
+      #   version pinned to 1.18.6     — matches what cilium-cli reports as stable
+      shell: |
+        helm install cilium cilium/cilium --version 1.18.6 \
+          --namespace kube-system \
+          --set kubeProxyReplacement=true \
+          --set gatewayAPI.enabled=true \
+          --set ipam.mode=kubernetes \
+          --set operator.replicas=1 \
+          --set k8sServiceHost=192.168.56.10 \
+          --set k8sServicePort=6443 \
+          --set kubeAPIServer.host=192.168.56.10 \
+          --set kubeAPIServer.port=6443
+      changed_when: true
+
+    - name: Wait for Cilium agent DaemonSet to be ready
+      shell: |
+        kubectl -n kube-system rollout status daemonset/cilium --timeout=300s
+      register: cilium_wait
+      retries: 1
+      delay: 0
+
+    - name: Wait for Cilium operator Deployment to be ready
+      shell: |
+        kubectl -n kube-system rollout status deployment/cilium-operator --timeout=120s
+
+
+- hosts: workers
+  name: 3 — Join worker nodes
+  become: true
+  gather_facts: false
+  tasks:
+
+    - name: Reset any previous worker state
+      shell: kubeadm reset -f --force 2>/dev/null || true
+      changed_when: false
+    - name: Pin kubelet to hostonly NIC IP
+      copy:
+        dest: /etc/default/kubelet
+        content: "KUBELET_EXTRA_ARGS=--node-ip={{ node_ip }}\n"
+    - name: Read join token from control plane
+      # Fetch the token and CA hash that the control plane saved in step 1.
+      shell: cat /tmp/join-token
+      delegate_to: "{{ groups['control'][0] }}"
+      register: join_token_result
+      run_once: true
+
+    - name: Read CA hash from control plane
+      shell: cat /tmp/join-ca-hash
+      delegate_to: "{{ groups['control'][0] }}"
+      register: join_ca_hash_result
+      run_once: true
+
+    - name: Set join facts
+      set_fact:
+        join_token: "{{ join_token_result.stdout | trim }}"
+        join_ca_hash: "{{ join_ca_hash_result.stdout | trim }}"
+
+    - name: Join worker to cluster
+      command: >
+        kubeadm join 192.168.56.10:6443
+          --token {{ join_token }}
+          --discovery-token-ca-cert-hash sha256:{{ join_ca_hash }}
+      register: join_result
+      changed_when: "'This node has joined the cluster' in join_result.stdout"
+
+
+- hosts: control
+  name: 4 — Deploy Gateway API resources + dummy app
+  become: true
+  gather_facts: false
+  tasks:
+
+    - name: Wait for worker nodes to become Ready
+      shell: |
+        # Poll until all 3 nodes show Ready
+        for i in $(seq 1 60); do
+          NOT_READY=$(kubectl get nodes --no-headers | grep -v " Ready " | wc -l)
+          if [ "$NOT_READY" -eq 0 ]; then
+            echo "All nodes Ready"
+            exit 0
+          fi
+          echo "Waiting... ($NOT_READY nodes not ready)"
+          sleep 5
+        done
+        echo "Timed out waiting for nodes"
+        exit 1
+      register: node_wait
+
+    - name: Wait for all Cilium pods to be ready
+      shell: |
+        kubectl -n kube-system rollout status daemonset/cilium --timeout=300s
+
+    - name: Apply Gateway API manifests
+      # Everything in one manifest for clarity.  The resources are:
+      #
+      # 1. GatewayClass              — basic Cilium gateway class
+      #
+      # 2. Gateway                   — a single HTTP listener on port 80.
+      #    Cilium auto-creates a LoadBalancer service; we'll patch it to
+      #    NodePort in the next step.
+      #
+      # 3. Deployment + Service      — a trivial nginx dummy app.
+      #
+      # 4. HTTPRoute                 — routes all traffic on "/" to the dummy app.
+      #
+      # Traffic flow (after NodePort patch):
+      #   HAProxy ──> worker:30080 ──> Cilium Envoy ──> HTTPRoute ──> nginx pod
+      copy:
+        dest: /tmp/gateway-manifests.yaml
+        content: |
+          # ── 1. GatewayClass ───────────────────────────────────────────────────────
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: GatewayClass
+          metadata:
+            name: cilium
+          spec:
+            controllerName: io.cilium/gateway-controller
+          ---
+          # ── 2. Gateway ────────────────────────────────────────────────────────────
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: Gateway
+          metadata:
+            name: cilium-gw
+            namespace: default
+          spec:
+            gatewayClassName: cilium
+            listeners:
+              - name: http
+                protocol: HTTP
+                port: 80
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+          ---
+          # ── 3a. Dummy app — Deployment ────────────────────────────────────────────
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: dummy-app
+            namespace: default
+          spec:
+            replicas: 2
+            selector:
+              matchLabels:
+                app: dummy-app
+            template:
+              metadata:
+                labels:
+                  app: dummy-app
+              spec:
+                containers:
+                  - name: nginx
+                    image: nginx:alpine
+                    ports:
+                      - containerPort: 80
+          ---
+          # ── 3b. Dummy app — Service ───────────────────────────────────────────────
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: dummy-app
+            namespace: default
+          spec:
+            selector:
+              app: dummy-app
+            ports:
+              - port: 80
+                targetPort: 80
+          ---
+          # ── 4. HTTPRoute — route "/" to the dummy app ─────────────────────────────
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: dummy-route
+            namespace: default
+          spec:
+            parentRefs:
+              - name: cilium-gw
+                namespace: default
+            rules:
+              - matches:
+                  - path:
+                      type: PathPrefix
+                      value: /
+                backendRefs:
+                  - name: dummy-app
+                    port: 80
+
+    - name: Apply the manifests
+      shell: kubectl apply -f /tmp/gateway-manifests.yaml
+      changed_when: true
+
+    - name: Wait for dummy-app pods to be running
+      shell: |
+        kubectl rollout status deployment/dummy-app --timeout=120s
+
+    - name: Wait for the Gateway service to be created by Cilium
+      shell: |
+        for i in $(seq 1 30); do
+          if kubectl get svc cilium-gateway-cilium-gw 2>/dev/null; then
+            echo "Gateway service exists"
+            exit 0
+          fi
+          echo "Waiting for cilium-gateway-cilium-gw service... ($i)"
+          sleep 5
+        done
+        echo "Timed out waiting for Gateway service"
+        exit 1
+
+    - name: Patch Gateway service to NodePort with static port 30080
+      shell: |
+        kubectl patch svc cilium-gateway-cilium-gw -p '
+        {
+          "spec": {
+            "type": "NodePort",
+            "ports": [
+              {
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": 80,
+                "nodePort": 30080
+              }
+            ]
+          }
+        }'
+      changed_when: true
+
+    - name: Smoke test — curl through the NodePort
+      shell: |
+        curl -sf http://127.0.0.1:30080/
+      register: smoke_test
+      retries: 5
+      delay: 5
+
+    - name: Print final cluster state
+      shell: |
+        echo "=== Nodes ==="
+        kubectl get nodes -o wide
+        echo ""
+        echo "=== Pods ==="
+        kubectl get pods -A
+        echo ""
+        echo "=== Gateway ==="
+        kubectl get gateway
+        echo ""
+        echo "=== Gateway service (NodePort on 30080) ==="
+        kubectl get svc cilium-gateway-cilium-gw -o wide
+        echo ""
+        echo "=== HTTPRoute ==="
+        kubectl get httproute
+        echo ""
+        echo "=== Smoke test output ==="
+        echo "{{ smoke_test.stdout }}"

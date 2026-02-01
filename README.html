@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kubernetes Cluster with Cilium Gateway API — README</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: #1e293b;
+    background: #f8fafc;
+    line-height: 1.7;
+    padding: 48px 24px;
+  }
+  .page {
+    max-width: 800px;
+    margin: 0 auto;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 4px 24px rgba(0,0,0,0.04);
+    padding: 56px 64px;
+  }
+
+  .doc-header { margin-bottom: 48px; border-bottom: 2px solid #e2e8f0; padding-bottom: 32px; }
+  .doc-header h1 { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 8px; letter-spacing: -0.3px; }
+  .doc-header .subtitle { font-size: 14px; color: #64748b; }
+  .meta-row { display: flex; gap: 32px; margin-top: 16px; flex-wrap: wrap; }
+  .meta-item { font-size: 12px; color: #94a3b8; }
+  .meta-item span { color: #475569; font-weight: 600; }
+
+  h2 { font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 44px; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
+  h2 .icon { font-size: 18px; }
+  h3 { font-size: 15px; font-weight: 600; color: #334155; margin-top: 24px; margin-bottom: 8px; }
+  p { font-size: 14px; color: #475569; margin-bottom: 14px; }
+  p strong { color: #1e293b; }
+  p code { background: #f1f5f9; padding: 2px 7px; border-radius: 4px; font-size: 12.5px; color: #0f172a; font-family: 'SF Mono', 'Fira Code', monospace; }
+
+  .arch-box {
+    background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 8px;
+    padding: 24px 28px; margin: 16px 0 24px; overflow-x: auto;
+  }
+  .arch-box pre { font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 13px; color: #334155; line-height: 2; }
+
+  .code-block { background: #0f172a; border-radius: 8px; padding: 18px 22px; margin: 12px 0 20px; overflow-x: auto; }
+  .code-label { font-size: 10px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; font-family: sans-serif; }
+  .code-block pre { font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace; font-size: 12.5px; color: #e2e8f0; line-height: 1.9; }
+  .comment { color: #64748b; font-style: italic; }
+  .key { color: #7dd3fc; }
+  .val { color: #86efac; }
+  .str { color: #fcd34d; }
+  .cmd { color: #a5f3fc; }
+
+  .callout { border-radius: 8px; padding: 16px 20px; margin: 16px 0; display: flex; gap: 14px; align-items: flex-start; }
+  .callout-why { background: #eff6ff; border: 1px solid #bfdbfe; }
+  .callout-warn { background: #fefce8; border: 1px solid #fde047; }
+  .callout-icon { font-size: 18px; flex-shrink: 0; margin-top: 2px; }
+  .callout p { margin-bottom: 0; font-size: 13px; }
+  .callout p strong { color: #1e40af; }
+  .callout-warn p strong { color: #854d0e; }
+
+  .steps { list-style: none; margin: 12px 0 20px; }
+  .steps li { display: flex; gap: 14px; align-items: flex-start; padding: 11px 0; border-bottom: 1px solid #f1f5f9; font-size: 14px; color: #475569; }
+  .steps li:last-child { border-bottom: none; }
+  .step-num { background: #0f172a; color: #fff; border-radius: 50%; width: 24px; height: 24px; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13px; }
+  th { background: #f1f5f9; text-align: left; padding: 10px 14px; font-weight: 600; color: #334155; border-bottom: 2px solid #e2e8f0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; }
+  td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; color: #475569; vertical-align: top; }
+  tr:hover td { background: #f8fafc; }
+  td code { background: #f1f5f9; padding: 2px 7px; border-radius: 4px; font-size: 12px; color: #0f172a; }
+
+  hr { border: none; border-top: 1px solid #e2e8f0; margin: 40px 0; }
+
+  .doc-footer { margin-top: 44px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+  .doc-footer p { font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- HEADER -->
+  <div class="doc-header">
+    <h1>Kubernetes Cluster with Cilium Gateway API</h1>
+    <div class="subtitle">Ansible playbook documentation — 3-node on-premises cluster</div>
+    <div class="meta-row">
+      <div class="meta-item">Cilium: <span>1.18.6</span></div>
+      <div class="meta-item">Gateway API: <span>v1.2.1</span></div>
+      <div class="meta-item">NodePort: <span>30080 (static)</span></div>
+      <div class="meta-item">Nodes: <span>1 control + 2 workers</span></div>
+    </div>
+  </div>
+
+  <!-- ARCHITECTURE -->
+  <h2><span class="icon">🏗</span> Architecture</h2>
+  <p>This setup replaces your previous nginx Ingress Controller with Cilium's Gateway API. The external-facing contract stays the same: your HAProxy reverse proxy forwards traffic to <strong>port 30080</strong> on the worker nodes. Everything behind that port is what changed.</p>
+
+  <div class="arch-box">
+    <pre>  Internet
+      │
+      ▼
+  HAProxy (jump host)
+  ├── TLS termination
+  └── forwards to 192.168.56.11:30080  (or .12 — both work)
+      │
+      ▼
+  Worker NodePort :30080          ← static, same port on every node
+      │
+      ▼
+  Cilium Envoy Proxy              ← replaces nginx Ingress
+      │
+      ▼
+  HTTPRoute  "/"                  ← routing rule (replaces Ingress resource)
+      │
+      ▼
+  dummy-app Service               ← ClusterIP, load-balanced across pods
+      │
+      ▼
+  nginx pods  (x2)                ← spread across workers</pre>
+  </div>
+
+  <div class="callout callout-why">
+    <div class="callout-icon">💡</div>
+    <p><strong>Why the NodePort works on every worker, not just one:</strong> Cilium's eBPF-based kube-proxy replacement handles NodePort at the kernel level on all nodes simultaneously. HAProxy can point at any worker IP — it doesn't need to know which node is running the app pods. This is the same behaviour your nginx Ingress setup relied on.</p>
+  </div>
+
+  <!-- WHAT THE PLAYBOOK DOES -->
+  <h2><span class="icon">📋</span> What the Playbook Does</h2>
+  <ol class="steps">
+    <li><div class="step-num">1</div><div><strong>Pin kubelet node IP</strong> — forces each node to use its hostonly NIC (192.168.56.x) instead of the shared Vagrant NAT IP. Must run before kubeadm on all nodes.</div></li>
+    <li><div class="step-num">2</div><div><strong>Initialize control plane</strong> — <code>kubeadm init</code> with kube-proxy disabled, API server bound to 192.168.56.10, and PKI directory wiped clean first.</div></li>
+    <li><div class="step-num">3</div><div><strong>Install Gateway API CRDs</strong> — standard CRDs applied <em>before</em> Cilium so the operator detects them at startup.</div></li>
+    <li><div class="step-num">4</div><div><strong>Install Cilium</strong> — Helm install with kube-proxy replacement, Gateway API enabled, and the bootstrap API server bypass.</div></li>
+    <li><div class="step-num">5</div><div><strong>Join workers</strong> — both workers join via the token and CA hash generated in step 2.</div></li>
+    <li><div class="step-num">6</div><div><strong>Deploy Gateway resources</strong> — CiliumGatewayClassConfig, GatewayClass, Gateway, dummy app, and HTTPRoute.</div></li>
+    <li><div class="step-num">7</div><div><strong>Pin NodePort to 30080</strong> — patches the auto-created Gateway service to use the static port your HAProxy expects. Smoke test confirms reachability on all nodes.</div></li>
+  </ol>
+
+  <hr>
+
+  <!-- WHY KUBE-PROXY IS SKIPPED -->
+  <h2><span class="icon">⚡</span> Why kube-proxy Is Skipped</h2>
+  <p>Cilium in <code>kubeProxyReplacement</code> mode handles all service traffic using eBPF programs in the kernel — the same job kube-proxy does with iptables rules. Running both simultaneously creates duplicate, conflicting rules and causes unpredictable routing. Skipping kube-proxy entirely is the standard, supported configuration for Cilium in replacement mode.</p>
+
+  <!-- THE BOOTSTRAP PROBLEM -->
+  <h2><span class="icon">🔄</span> The Bootstrap Problem</h2>
+  <p>Disabling kube-proxy creates a startup deadlock that has to be worked around explicitly.</p>
+
+  <div class="arch-box">
+    <pre>  kube-proxy disabled
+    → no iptables DNAT rules exist
+    → "kubernetes" ClusterIP (10.96.0.1:443) has no route
+    → Cilium init containers need the API server to start
+    → but Cilium's eBPF rules aren't loaded yet
+      (those are what would replace the iptables rules)
+    → deadlock → pods stuck at Init:0/6</pre>
+  </div>
+
+  <p>The fix: tell Cilium to connect directly to the real API server address, bypassing the ClusterIP entirely.</p>
+
+  <div class="code-block">
+    <div class="code-label">Helm values — bootstrap bypass</div>
+    <pre><span class="key">k8sServiceHost</span>=<span class="str">192.168.56.10</span>    <span class="comment"># init containers bypass ClusterIP</span>
+<span class="key">k8sServicePort</span>=<span class="str">6443</span>
+<span class="key">kubeAPIServer.host</span>=<span class="str">192.168.56.10</span>  <span class="comment"># main agent + operator</span>
+<span class="key">kubeAPIServer.port</span>=<span class="str">6443</span></pre>
+  </div>
+
+  <div class="callout callout-warn">
+    <div class="callout-icon">⚠️</div>
+    <p><strong>Both pairs are required.</strong> <code>kubeAPIServer.host/port</code> only affects the main cilium-agent container and the operator. The init containers read <code>k8sServiceHost/Port</code separately. Setting only one reproduces the <code>Init:0/6</code> hang.</p>
+  </div>
+
+  <!-- WHY NODE IP IS PINNED -->
+  <h2><span class="icon">🌐</span> Why Kubelet Node IP Is Pinned</h2>
+  <p>Every Vagrant VM has two NICs: a NAT adapter (<code>enp0s3</code>) that is always <code>10.0.2.15</code> on every VM, and a hostonly adapter (<code>enp0s8</code>) with a unique IP per machine. Kubelet defaults to the NAT adapter.</p>
+  <p>Cilium uses the node IP as the VXLAN tunnel endpoint for cross-node pod traffic. If all three nodes report <code>10.0.2.15</code>, every cross-node packet tunnels to the same address — effectively back to itself. Pod-to-pod traffic across nodes stops working, and the Gateway fails with "upstream connect error" on any node that doesn't locally host the backend pods.</p>
+
+  <div class="code-block">
+    <div class="code-label">Inventory — node_ip host variable</div>
+    <pre><span class="comment">[control]</span>
+k8s-control   ansible_host=192.168.56.10   <span class="key">node_ip</span>=<span class="str">192.168.56.10</span>
+
+<span class="comment">[workers]</span>
+k8s-worker1   ansible_host=192.168.56.11   <span class="key">node_ip</span>=<span class="str">192.168.56.11</span>
+k8s-worker2   ansible_host=192.168.56.12   <span class="key">node_ip</span>=<span class="str">192.168.56.12</span></pre>
+  </div>
+
+  <div class="code-block">
+    <div class="code-label">Playbook task — writes /etc/default/kubelet before kubeadm</div>
+    <pre>- <span class="key">name:</span> <span class="str">Pin kubelet to hostonly NIC IP</span>
+  <span class="key">copy:</span>
+    <span class="key">dest:</span> <span class="str">/etc/default/kubelet</span>
+    <span class="key">content:</span> <span class="str">"KUBELET_EXTRA_ARGS=--node-ip={{ node_ip }}\n"</span></pre>
+  </div>
+
+  <!-- GATEWAY API CRDS BEFORE CILIUM -->
+  <h2><span class="icon">📦</span> Why Gateway API CRDs Are Installed Before Cilium</h2>
+  <p>The Cilium operator checks for Gateway API CRDs (<code>GatewayClass</code>, <code>Gateway</code>, <code>HTTPRoute</code>) at startup. If they're missing, it disables the Gateway controller entirely and won't reconcile Gateway resources even if the CRDs are added later. Installing them first is a prerequisite that prevents a hard-to-diagnose failure.</p>
+
+  <div class="code-block">
+    <div class="code-label">Applied before helm install cilium</div>
+    <pre><span class="cmd">kubectl apply -f</span> <span class="str">https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml</span></pre>
+  </div>
+
+  <!-- STATIC NODEPORT -->
+  <h2><span class="icon">🔗</span> Static NodePort 30080</h2>
+  <p>Port 30080 is the single port your HAProxy reverse proxy forwards to. It must be static — the same value on every deploy — so your HAProxy configuration doesn't need to change when the cluster is rebuilt. This is a direct replacement for the NodePort that nginx Ingress previously occupied.</p>
+
+  <h3>Why it requires two steps</h3>
+  <p>When you create a Gateway, Cilium automatically creates a Service for it. The <code>CiliumGatewayClassConfig</code> resource controls what <em>type</em> of service Cilium creates. In Cilium 1.18.x (<code>v2alpha1</code>), this CRD supports setting the type to <code>NodePort</code>, but does <strong>not</strong> support pinning a specific port number — that field doesn't exist in this version of the schema.</p>
+
+  <table>
+    <tr>
+      <th>Step</th>
+      <th>What it does</th>
+      <th>Mechanism</th>
+    </tr>
+    <tr>
+      <td>1</td>
+      <td>Set service type to NodePort</td>
+      <td><code>CiliumGatewayClassConfig</code> with <code>spec.service.type: NodePort</code></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td>Pin the port to 30080</td>
+      <td><code>kubectl patch</code> after Cilium creates the service</td>
+    </tr>
+  </table>
+
+  <div class="code-block">
+    <div class="code-label">Step 1 — CiliumGatewayClassConfig (applied before Gateway)</div>
+    <pre><span class="key">apiVersion:</span> <span class="str">cilium.io/v2alpha1</span>
+<span class="key">kind:</span> <span class="str">CiliumGatewayClassConfig</span>
+<span class="key">metadata:</span>
+  <span class="key">name:</span> <span class="str">cilium-nodeport-config</span>
+  <span class="key">namespace:</span> <span class="str">default</span>
+<span class="key">spec:</span>
+  <span class="key">service:</span>
+    <span class="key">type:</span> <span class="str">NodePort</span></pre>
+  </div>
+
+  <div class="code-block">
+    <div class="code-label">Step 2 — Patch to static port 30080 (after Gateway is created)</div>
+    <pre><span class="cmd">kubectl patch svc</span> cilium-gateway-cilium-gw --type json -p '[
+  {"op": "replace", "path": "/spec/ports/0/nodePort", "value": 30080}
+]'</pre>
+  </div>
+
+  <div class="callout callout-why">
+    <div class="callout-icon">💡</div>
+    <p><strong>Why the patch sticks:</strong> Cilium's Gateway controller reconciles the service <em>type</em> (controlled by CiliumGatewayClassConfig), but does not overwrite the specific <code>nodePort</code> value once set. The patch survives reconciliation cycles.</p>
+  </div>
+
+  <div class="callout callout-warn">
+    <div class="callout-icon">⚠️</div>
+    <p><strong>Why a patch alone (without CiliumGatewayClassConfig) doesn't work:</strong> Without CiliumGatewayClassConfig, Cilium creates the service as <code>LoadBalancer</code>. On-premises with no cloud LB controller, the external IP stays <code>&lt;pending&gt;</code> forever and the Gateway never reaches <code>Programmed: True</code>. Cilium also actively reconciles the type back to LoadBalancer if it drifts, so a standalone patch to NodePort gets reverted.</p>
+  </div>
+
+  <!-- HAPROXY -->
+  <h2><span class="icon">🔀</span> HAProxy Configuration</h2>
+  <p>Nothing needs to change on the HAProxy side. The port and behaviour are identical to the previous nginx Ingress setup:</p>
+
+  <table>
+    <tr>
+      <th>Property</th>
+      <th>Value</th>
+    </tr>
+    <tr>
+      <td>Target IPs</td>
+      <td><code>192.168.56.11</code> and <code>192.168.56.12</code> (worker nodes)</td>
+    </tr>
+    <tr>
+      <td>Target port</td>
+      <td><code>30080</code></td>
+    </tr>
+    <tr>
+      <td>Protocol</td>
+      <td>HTTP (TLS terminated at HAProxy, same as before)</td>
+    </tr>
+    <tr>
+      <td>Health check</td>
+      <td><code>GET /</code> on either worker:30080 — returns 200 when healthy</td>
+    </tr>
+  </table>
+
+  <p>Either worker IP works at any time. The NodePort is handled by Cilium's eBPF on every node, so there is no need to track which node is running the backend pods.</p>
+
+  <!-- SMOKE TEST -->
+  <h2><span class="icon">✅</span> Smoke Test</h2>
+  <p>The playbook runs a smoke test automatically at the end. You can also run it manually from any machine that can reach the worker nodes:</p>
+
+  <div class="code-block">
+    <div class="code-label">Manual smoke test</div>
+    <pre><span class="cmd">curl -sf</span> http://192.168.56.11:30080/
+<span class="cmd">curl -sf</span> http://192.168.56.12:30080/</pre>
+  </div>
+
+  <p>Both should return the nginx default page. If one fails, check that the dummy-app pods are running and that the Cilium agent is healthy on that node.</p>
+
+  <!-- TROUBLESHOOTING -->
+  <h2><span class="icon">🔧</span> Troubleshooting</h2>
+
+  <table>
+    <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+    <tr>
+      <td>Cilium pods stuck at <code>Init:0/6</code></td>
+      <td>Missing <code>k8sServiceHost</code> / <code>k8sServicePort</code> Helm values</td>
+      <td>Both values must be set. See "The Bootstrap Problem" section.</td>
+    </tr>
+    <tr>
+      <td>Gateway stuck at <code>Programmed: False</code> / <code>AddressNotAssigned</code></td>
+      <td>Service type is LoadBalancer with no cloud LB controller</td>
+      <td>Confirm CiliumGatewayClassConfig is applied and GatewayClass references it. Delete and re-create the Gateway to force Cilium to regenerate the service.</td>
+    </tr>
+    <tr>
+      <td>NodePort reverts away from 30080</td>
+      <td>CiliumGatewayClassConfig not applied — Cilium reconciles the service back to LoadBalancer, which resets the port</td>
+      <td>Apply CiliumGatewayClassConfig first to lock the type to NodePort, then patch the port number.</td>
+    </tr>
+    <tr>
+      <td>Works on one worker, "No route to host" on others</td>
+      <td>All nodes reporting the same Vagrant NAT IP — VXLAN tunnel is broken</td>
+      <td>Confirm <code>node_ip</code> is set per host in inventory and <code>/etc/default/kubelet</code> was written before kubeadm ran on each node.</td>
+    </tr>
+    <tr>
+      <td><code>GatewayClass</code> / <code>Gateway</code> — "no matches for kind"</td>
+      <td>Gateway API CRDs not installed</td>
+      <td>CRDs must be applied before Cilium. See "Why Gateway API CRDs Are Installed Before Cilium".</td>
+    </tr>
+    <tr>
+      <td><code>cilium status</code> shows errors about <code>localhost:8080</code></td>
+      <td>cilium-cli missing kubeconfig — not a cluster issue</td>
+      <td>Run: <code>sudo KUBECONFIG=/root/.kube/config cilium status</code></td>
+    </tr>
+  </table>
+
+  <hr>
+
+  <div class="doc-footer">
+    <p>Delivered as part of the Cilium Gateway API project. Reach out with any questions during deployment.</p>
+  </div>
+
+</div>
+</body>
+</html>
